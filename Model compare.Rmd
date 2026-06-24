@@ -1,0 +1,528 @@
+---
+title: "model compare"
+output: html_document
+date: "2026-06-07"
+---
+
+# Package
+```{r warning=FALSE, message=FALSE}
+library(haven)
+library(dplyr)
+library(ILSAstats)
+library(tibble)
+library(knitr)
+```
+ 
+
+# Prepare data
+```{r}
+read_timss <- function(filename) {
+  data_file <- file.path("data", filename)
+  
+  if (!file.exists(data_file)) {
+    data_file <- filename
+  }
+  
+  if (!file.exists(data_file)) {
+    stop(paste0(
+      "Data file not found: ", filename,
+      ". Please place it either in the data/ folder or in the same folder as this Rmd file."
+    ))
+  }
+  
+  haven::read_sav(data_file)
+}
+
+student <- read_timss("asgnzlm7.sav")
+student_g8 <- read_timss("bsgnzlm7.sav")
+student_g4_2023 <- read_timss("asgnzlm8.sav")
+```
+
+# Processing
+```{r}
+reverse_code <- function(x) {
+  x <- as.numeric(zap_labels(x))
+  ifelse(x %in% 1:4, 5 - x, NA)
+}
+
+row_mean_na <- function(df) {
+  out <- rowMeans(df, na.rm = TRUE)
+  out[is.nan(out)] <- NA_real_
+  out
+}
+
+positive_vars <- c(
+  "ASBM01","ASBM02A","ASBM02D","ASBM02E","ASBM02F","ASBM02G","ASBM02H","ASBM02I",
+  "ASBM05A","ASBM05D","ASBM05F","ASBM05G"
+)
+
+negative_vars <- c(
+  "ASBM02B","ASBM02C",
+  "ASBM05B","ASBM05C","ASBM05E","ASBM05H","ASBM05I"
+)
+
+attitude_all_vars <- c(positive_vars, negative_vars)
+
+home_binary_vars <- c("ASBG05A","ASBG05B","ASBG05C","ASBG05D")
+
+# attitude: first reverse coding, higher = stronger agreement with the item
+student[attitude_all_vars] <- lapply(student[attitude_all_vars], reverse_code)
+
+# home support binary variables: Yes = 1, No = 0
+student[home_binary_vars] <- lapply(student[home_binary_vars], function(x) {
+  x <- as.numeric(zap_labels(x))
+  ifelse(x == 1, 1,
+         ifelse(x == 2, 0, NA))
+})
+
+# books at home: five-level ordinal variable
+student$ASBG04_num <- as.numeric(zap_labels(student$ASBG04))
+student$ASBG04_num <- ifelse(student$ASBG04_num %in% 1:5, student$ASBG04_num, NA)
+
+# indices
+student$positive_attitude <- row_mean_na(student[positive_vars])
+
+student$negative_attitude <- row_mean_na(student[negative_vars])
+
+# aligned attitude: reverse negative items one additional time
+student[paste0(negative_vars, "_aligned")] <- lapply(student[negative_vars], function(x) {
+  ifelse(x %in% 1:4, 5 - x, NA)
+})
+
+aligned_vars <- c(positive_vars, paste0(negative_vars, "_aligned"))
+
+student$aligned_attitude_index <- row_mean_na(student[aligned_vars])
+
+ 
+```
+
+
+```{r}
+
+RW <- repcreate(
+  df = student,
+  wt = "TOTWGT",
+  jkzone = "JKZONE",
+  jkrep = "JKREP",
+  repwtname = "RWT",
+  method = "TIMSS"
+)
+dim(RW)
+
+head(names(RW))
+```
+
+
+# Model ( home_support without mobile phone)
+```{r warning=FALSE}
+# Books at home: scale from 1–5 to 0–1
+student$books_scaled <- (student$ASBG04_num - 1) / 4
+
+# Remove mobile phone from home support
+home_binary_vars_new <- c(
+  "ASBG05A",
+  "ASBG05B",
+  "ASBG05C",
+  "ASBG05D"
+)
+
+# Revised home support index
+student$home_support <- row_mean_na(
+  cbind(
+    books_scaled = student$books_scaled,
+    student[, home_binary_vars_new]
+  )
+)
+
+# Rescale attitude indices from 1–4 to 0–1
+student$positive_attitude_01 <- 
+  (student$positive_attitude - 1) / 3
+
+student$negative_attitude_01 <- 
+  (student$negative_attitude - 1) / 3
+
+student$aligned_attitude_01 <- 
+  (student$aligned_attitude_index - 1) / 3
+```
+
+
+```{r warning=FALSE}
+#model2
+
+model2_01_jrr <- repglm(
+  
+  formula = math ~ aligned_attitude_01 + home_support,
+  
+  pvs = list(math = paste0("ASMMAT0", 1:5)),
+  
+  df = student,
+  
+  wt = "TOTWGT",
+  
+  repwt = RW,
+  
+  method = "TIMSS",
+  
+  na.action = na.omit
+)
+
+model2_01_jrr
+```
+ 
+
+# 2019 G8
+
+```{r warning=FALSE}
+
+# 1. Define reverse coding function 
+ 
+reverse_code <- function(x) {
+  x <- as.numeric(zap_labels(x))
+  ifelse(x %in% 1:4, 5 - x, NA)
+}
+ 
+# 2. Define G8 attitude variables  
+
+g8_positive_vars <- c(
+  "BSBM16A", "BSBM16D", "BSBM16E", "BSBM16F",
+  "BSBM16G", "BSBM16H", "BSBM16I",
+  "BSBM19A", "BSBM19D", "BSBM19F", "BSBM19G"
+)
+
+g8_negative_vars <- c(
+  "BSBM16B", "BSBM16C",
+  "BSBM19B", "BSBM19C", "BSBM19E", "BSBM19H", "BSBM19I"
+)
+
+g8_attitude_all_vars <- c(g8_positive_vars, g8_negative_vars)
+
+ 
+# 3. Define G8 home support variables 
+
+g8_home_binary_vars <- c(
+  "BSBG05A", "BSBG05B", "BSBG05C", "BSBG05D")
+
+ 
+# 4. Check missing variables 
+
+needed_g8_vars <- c(
+  g8_attitude_all_vars,
+  g8_home_binary_vars,
+  "BSBG04",
+  "TOTWGT",
+  "JKZONE",
+  "JKREP",
+  paste0("BSMMAT0", 1:5)
+) 
+setdiff(needed_g8_vars, names(student_g8))
+
+# 5. Recode attitude variables 
+
+student_g8[g8_attitude_all_vars] <- lapply(
+  student_g8[g8_attitude_all_vars],
+  reverse_code
+)
+
+ 
+# 6. Recode home support binary variables 
+# Yes = 1, No = 0
+
+student_g8[g8_home_binary_vars] <- lapply(student_g8[g8_home_binary_vars], function(x) {
+  x <- as.numeric(zap_labels(x))
+  ifelse(x == 1, 1,
+         ifelse(x == 2, 0, NA))
+})
+
+ 
+# 7. Recode books at home  
+
+student_g8$BSBG04_num <- as.numeric(zap_labels(student_g8$BSBG04))
+student_g8$BSBG04_num <- ifelse(
+  student_g8$BSBG04_num %in% 1:5,
+  student_g8$BSBG04_num,
+  NA
+)
+
+student_g8$books_scaled <- (student_g8$BSBG04_num - 1) / 4
+
+ 
+# 8. Construct attitude indices 
+
+student_g8$positive_attitude <- row_mean_na(
+  student_g8[g8_positive_vars]
+)
+
+student_g8$negative_attitude <- row_mean_na(
+  student_g8[g8_negative_vars]
+)
+
+student_g8[paste0(g8_negative_vars, "_aligned")] <- lapply(
+  student_g8[g8_negative_vars],
+  function(x) {
+    ifelse(x %in% 1:4, 5 - x, NA)
+  }
+)
+
+g8_aligned_vars <- c(
+  g8_positive_vars,
+  paste0(g8_negative_vars, "_aligned")
+)
+
+student_g8$aligned_attitude_index <- row_mean_na(
+  student_g8[g8_aligned_vars]
+)
+
+ 
+# 9. Construct revised home support index 
+
+g8_home_binary_vars_new <- c(
+  "BSBG05A",
+  "BSBG05B",
+  "BSBG05C",
+  "BSBG05D"
+)
+
+student_g8$home_support <- row_mean_na(
+  cbind(
+    books_scaled = student_g8$books_scaled,
+    student_g8[, g8_home_binary_vars_new]
+  )
+)
+
+ 
+# 10. Rescale attitude indices from 1–4 to 0–1 
+
+student_g8$positive_attitude_01 <- 
+  (student_g8$positive_attitude - 1) / 3
+
+student_g8$negative_attitude_01 <- 
+  (student_g8$negative_attitude - 1) / 3
+
+student_g8$aligned_attitude_01 <- 
+  (student_g8$aligned_attitude_index - 1) / 3
+
+
+ 
+# 11. Create TIMSS replicate weights 
+RW_g8 <- repcreate(
+  df = student_g8,
+  wt = "TOTWGT",
+  jkzone = "JKZONE",
+  jkrep = "JKREP",
+  repwtname = "RWT",
+  method = "TIMSS"
+)
+
+  
+# 13. Model 2 
+
+g8_model2_01_jrr <- repglm(
+  formula = math ~ aligned_attitude_01 + home_support,
+  pvs = list(math = paste0("BSMMAT0", 1:5)),
+  df = student_g8,
+  wt = "TOTWGT",
+  repwt = RW_g8,
+  method = "TIMSS",
+  na.action = na.omit
+)
+
+g8_model2_01_jrr
+```
+
+ 
+# G4 2023
+```{r} 
+# 1. Define reverse coding function 
+
+reverse_code <- function(x) {
+  x <- as.numeric(zap_labels(x))
+  ifelse(x %in% 1:4, 5 - x, NA)
+}
+ 
+# 2. Define 2023 G4 attitude variables 
+
+g4_2023_positive_vars <- c(
+  "ASBM01",
+  "ASBM02A", "ASBM02D", "ASBM02E", "ASBM02F",
+  "ASBM02G", "ASBM02H", "ASBM02I",
+  "ASBM05A", "ASBM05D", "ASBM05E"
+)
+
+g4_2023_negative_vars <- c(
+  "ASBM02B", "ASBM02C",
+  "ASBM05B", "ASBM05C", "ASBM05F", "ASBM05G"
+)
+
+g4_2023_attitude_all_vars <- c(
+  g4_2023_positive_vars,
+  g4_2023_negative_vars
+)
+
+ 
+# 3. Define home support variables 
+
+g4_2023_home_binary_vars <- c(
+  "ASBG05A",    "ASBG05D",   "ASBG05E",    "ASBG05F"  )
+
+ 
+# 4. Check missing variables 
+
+needed_g4_2023_vars <- c(
+  g4_2023_attitude_all_vars,
+  g4_2023_home_binary_vars,
+  "ASBG04",
+  "TOTWGT",
+  "JKZONE",
+  "JKREP",
+  paste0("ASMMAT0", 1:5)
+)
+setdiff(needed_g4_2023_vars, names(student_g4_2023))
+
+# 5. Recode attitude variables 
+
+student_g4_2023[g4_2023_attitude_all_vars] <- lapply(
+  student_g4_2023[g4_2023_attitude_all_vars],
+  reverse_code
+)
+
+ 
+# 6. Recode home support binary variables 
+# Yes = 1, No = 0
+
+student_g4_2023[g4_2023_home_binary_vars] <- lapply(
+  student_g4_2023[g4_2023_home_binary_vars],
+  function(x) {
+    x <- as.numeric(zap_labels(x))
+    ifelse(x == 1, 1,
+           ifelse(x == 2, 0, NA))
+  }
+)
+
+ 
+# 7. Recode books at home 
+
+student_g4_2023$ASBG04_num <- as.numeric(
+  zap_labels(student_g4_2023$ASBG04)
+)
+
+student_g4_2023$ASBG04_num <- ifelse(
+  student_g4_2023$ASBG04_num %in% 1:5,
+  student_g4_2023$ASBG04_num,
+  NA
+)
+
+student_g4_2023$books_scaled <- 
+  (student_g4_2023$ASBG04_num - 1) / 4
+
+ 
+# 8. Construct attitude indices 
+
+student_g4_2023$positive_attitude <- row_mean_na(
+  student_g4_2023[g4_2023_positive_vars]
+)
+
+student_g4_2023$negative_attitude <- row_mean_na(
+  student_g4_2023[g4_2023_negative_vars]
+)
+ 
+
+student_g4_2023[paste0(g4_2023_negative_vars, "_aligned")] <- lapply(
+  student_g4_2023[g4_2023_negative_vars],
+  function(x) {
+    ifelse(x %in% 1:4, 5 - x, NA)
+  }
+)
+
+g4_2023_aligned_vars <- c(
+  g4_2023_positive_vars,
+  paste0(g4_2023_negative_vars, "_aligned")
+)
+
+student_g4_2023$aligned_attitude_index <- row_mean_na(
+  student_g4_2023[g4_2023_aligned_vars]
+)
+
+student_g4_2023$home_support <- row_mean_na(
+  cbind(
+    books_scaled = student_g4_2023$books_scaled,
+    student_g4_2023[, g4_2023_home_binary_vars, drop = FALSE]
+  )
+)
+ 
+# 9. Rescale attitude indices from 1–4 to 0–1 
+student_g4_2023$positive_attitude_01 <- 
+  (student_g4_2023$positive_attitude - 1) / 3
+
+student_g4_2023$negative_attitude_01 <- 
+  (student_g4_2023$negative_attitude - 1) / 3
+
+student_g4_2023$aligned_attitude_01 <- 
+  (student_g4_2023$aligned_attitude_index - 1) / 3
+ 
+# 10. Create TIMSS replicate weights 
+RW_g4_2023 <- repcreate(
+  df = student_g4_2023,
+  wt = "TOTWGT",
+  jkzone = "JKZONE",
+  jkrep = "JKREP",
+  repwtname = "RWT",
+  method = "TIMSS"
+)
+
+dim(RW_g4_2023)
+head(names(RW_g4_2023))
+```
+
+# model2
+```{r warning=FALSE} 
+# 11. Model 2 
+
+g4_2023_model2_01_jrr <- repglm(
+  formula = math ~ aligned_attitude_01 + home_support,
+  pvs = list(math = paste0("ASMMAT0", 1:5)),
+  df = student_g4_2023,
+  wt = "TOTWGT",
+  repwt = RW_g4_2023,
+  method = "TIMSS",
+  na.action = na.omit
+)
+
+g4_2023_model2_01_jrr
+```
+
+```{r}
+library(dplyr)
+library(tibble)
+library(knitr)
+
+# =========================
+# Model results table
+# Main model:
+# math ~ aligned_attitude_01 + home_support
+# =========================
+
+model_results_long <- tribble(
+  ~dataset,   ~model,   ~term,                  ~estimate, ~std_error, ~t_value, ~p_value,
+  
+  "2019 G4",  "Model 2", "(Intercept)",          293.5161,    8.0258,   36.571,  0,
+  "2019 G4",  "Model 2", "aligned_attitude_01",  123.3945,    6.4144,   19.237,  0,
+  "2019 G4",  "Model 2", "home_support",         147.4984,    7.8641,   18.756,  0,
+  
+  "2019 G8",  "Model 2", "(Intercept)",          244.4249,   12.5542,   19.470,  0,
+  "2019 G8",  "Model 2", "aligned_attitude_01",  149.4125,    7.4035,   20.181,  0,
+  "2019 G8",  "Model 2", "home_support",         194.3372,   12.4878,   15.562,  0,
+  
+  "2023 G4",  "Model 2", "(Intercept)",          361.5879,    8.9656,   40.331,  0,
+  "2023 G4",  "Model 2", "aligned_attitude_01",  115.1900,    6.2780,   18.348,  0,
+  "2023 G4",  "Model 2", "home_support",          56.0433,    7.8380,    7.150,  0
+) %>%
+  mutate(
+    estimate = round(estimate, 3),
+    std_error = round(std_error, 3),
+    t_value = round(t_value, 3),
+    p_value = ifelse(p_value == 0, "< .001", as.character(p_value))
+  )
+
+model_results_long
+```
+

@@ -1,0 +1,441 @@
+---
+title: "Final model"
+output: html_document
+date: "2026-04-23"
+---
+
+# Package
+```{r warning=FALSE, message=FALSE}
+library(haven)
+library(dplyr)
+library(ILSAstats)
+library(psych)
+library(tibble)
+library(knitr)
+library(kableExtra)
+
+```
+# Prepare data
+```{r}
+data_file <- "asgnzlm7.sav"
+
+if (!file.exists(data_file)) {
+  data_file <- "asgnzlm7.sav"
+}
+
+if (!file.exists(data_file)) {
+  stop("Data file not found. Please place asgnzlm7.sav either in the data/ folder or in the same folder as this Rmd file.")
+}
+
+student <- read_sav(data_file)
+```
+
+# Processing
+```{r}
+reverse_code <- function(x) {
+  x <- as.numeric(zap_labels(x))
+  ifelse(x %in% 1:4, 5 - x, NA)
+}
+
+row_mean_na <- function(df) {
+  out <- rowMeans(df, na.rm = TRUE)
+  out[is.nan(out)] <- NA
+  out
+}
+
+positive_vars <- c(
+  "ASBM01","ASBM02A","ASBM02D","ASBM02E","ASBM02F","ASBM02G","ASBM02H","ASBM02I",
+  "ASBM05A","ASBM05D","ASBM05F","ASBM05G"
+)
+
+negative_vars <- c(
+  "ASBM02B","ASBM02C",
+  "ASBM05B","ASBM05C","ASBM05E","ASBM05H","ASBM05I"
+)
+
+attitude_all_vars <- c(positive_vars, negative_vars)
+
+home_binary_vars <- c("ASBG05A","ASBG05B","ASBG05C","ASBG05D","ASBG05E")
+
+# attitude: first reverse coding, higher = stronger agreement with the item
+student[attitude_all_vars] <- lapply(student[attitude_all_vars], reverse_code)
+
+# home support binary variables: Yes = 1, No = 0
+student[home_binary_vars] <- lapply(student[home_binary_vars], function(x) {
+  x <- as.numeric(zap_labels(x))
+  ifelse(x == 1, 1,
+         ifelse(x == 2, 0, NA))
+})
+
+# books at home: five-level ordinal variable
+student$ASBG04_num <- as.numeric(zap_labels(student$ASBG04))
+student$ASBG04_num <- ifelse(student$ASBG04_num %in% 1:5, student$ASBG04_num, NA)
+
+# indices
+student$positive_attitude <- row_mean_na(student[positive_vars])
+
+student$negative_attitude <- row_mean_na(student[negative_vars])
+
+# aligned attitude: reverse negative items one additional time
+student[paste0(negative_vars, "_aligned")] <- lapply(student[negative_vars], function(x) {
+  ifelse(x %in% 1:4, 5 - x, NA)
+})
+
+aligned_vars <- c(positive_vars, paste0(negative_vars, "_aligned"))
+
+student$aligned_attitude_index <- row_mean_na(student[aligned_vars])
+
+```
+
+
+```{r}
+
+RW <- repcreate(
+  df = student,
+  wt = "TOTWGT",
+  jkzone = "JKZONE",
+  jkrep = "JKREP",
+  repwtname = "RWT",
+  method = "TIMSS"
+)
+dim(RW)
+
+head(names(RW))
+```
+
+
+
+# Model ( home_support without mobile phone)
+```{r warning=FALSE}
+# Books at home: scale from 1–5 to 0–1
+student$books_scaled <- (student$ASBG04_num - 1) / 4
+
+# Remove mobile phone from home support
+home_binary_vars_new <- c(
+  "ASBG05A",
+  "ASBG05B",
+  "ASBG05C",
+  "ASBG05D"
+)
+
+# Revised home support index
+student$home_support <- rowMeans(
+  cbind(
+    student$books_scaled,
+    student[, home_binary_vars_new]
+  ),
+  na.rm = TRUE
+)
+
+# Rescale attitude indices from 1–4 to 0–1
+student$positive_attitude_01 <- 
+  (student$positive_attitude - 1) / 3
+
+student$negative_attitude_01 <- 
+  (student$negative_attitude - 1) / 3
+
+student$aligned_attitude_01 <- 
+  (student$aligned_attitude_index - 1) / 3
+```
+
+# model 1
+```{r warning=FALSE}
+#model1 
+model1_01_jrr <- repglm(
+  
+  formula = math ~ positive_attitude_01 + negative_attitude_01 + home_support,
+  
+  pvs = list(math = paste0("ASMMAT0", 1:5)),
+  
+  df = student,
+  
+  wt = "TOTWGT",
+  
+  repwt = RW,
+  
+  method = "TIMSS",
+  
+  na.action = na.omit
+)
+
+model1_01_jrr
+```
+
+# model 2 
+```{r warning=FALSE}
+#model2
+
+model2_01_jrr <- repglm(
+  
+  formula = math ~ aligned_attitude_01 + home_support,
+  
+  pvs = list(math = paste0("ASMMAT0", 1:5)),
+  
+  df = student,
+  
+  wt = "TOTWGT",
+  
+  repwt = RW,
+  
+  method = "TIMSS",
+  
+  na.action = na.omit
+)
+
+model2_01_jrr
+```
+
+# model 3
+```{r warning=FALSE}
+# Model 3: 
+model3_01_jrr <- repglm(
+  
+  formula = math ~ positive_attitude_01 + home_support,
+  
+  pvs = list(math = paste0("ASMMAT0", 1:5)),
+  
+  df = student,
+  
+  wt = "TOTWGT",
+  
+  repwt = RW,
+  
+  method = "TIMSS",
+  
+  na.action = na.omit
+)
+
+model3_01_jrr
+```
+# model4
+```{r warning=FALSE}
+# negative attitude + home support
+
+model4_01_jrr <- repglm(
+  
+  formula = math ~ negative_attitude_01 + home_support,
+  
+  pvs = list(math = paste0("ASMMAT0", 1:5)),
+  
+  df = student,
+  
+  wt = "TOTWGT",
+  
+  repwt = RW,
+  
+  method = "TIMSS",
+  
+  na.action = na.omit
+)
+
+model4_01_jrr
+```
+
+
+
+# range of indices
+```{r}
+summary(student[, c(
+  "positive_attitude_01",
+  "negative_attitude_01",
+  "aligned_attitude_01",
+  "home_support"
+)])
+```
+
+# Correlation matrix
+```{r}
+
+index_data <- student %>%
+  select(
+    positive_attitude_01,
+    negative_attitude_01,
+    aligned_attitude_01,
+    home_support
+  )
+
+cor_matrix <- cor(index_data, use = "complete.obs")
+
+round(cor_matrix, 3)
+```
+
+
+
+# Attitude Cronbach’s alpha
+```{r}
+# Attitude Cronbach's alpha
+
+positive_items <- student %>%
+  select(all_of(positive_vars))
+
+negative_items <- student %>%
+  select(all_of(negative_vars))
+
+aligned_items <- student %>%
+  select(all_of(aligned_vars))
+
+alpha_positive <- psych::alpha(positive_items)
+alpha_negative <- psych::alpha(negative_items)
+alpha_aligned <- psych::alpha(aligned_items)
+
+alpha_positive$total
+alpha_negative$total
+alpha_aligned$total
+```
+
+# Home Support Cronbach’s alpha
+```{r}
+
+
+# 1. Define home support variables
+
+home_vars <- c(
+  "ASBG04",   # number of books at home
+  "ASBG05A", # computer/tablet
+  "ASBG05B", # study desk/table
+  "ASBG05C", # quiet place / own room
+  "ASBG05D", # internet connection
+  "ASBG05E"  # own mobile phone
+)
+
+# 2. Recode functions
+
+to_num <- function(x) {
+  as.numeric(haven::zap_labels(x))
+}
+
+# ASBG04: books at home
+# Original scale: 1-5
+# Recoded scale: 0-1
+books_to_01 <- function(x) {
+  x <- to_num(x)
+  case_when(
+    x %in% 1:5 ~ (x - 1) / 4,
+    TRUE ~ NA_real_
+  )
+}
+
+# ASBG05A-E:
+# This function works for both:
+# original coding: 1 = Yes, 2 = No
+# already recoded coding: 1 = Yes, 0 = No
+yes_no_to_01 <- function(x) {
+  x <- to_num(x)
+  case_when(
+    x == 1 ~ 1,
+    x %in% c(0, 2) ~ 0,
+    TRUE ~ NA_real_
+  )
+}
+
+# 3. Recode home support items
+
+home_items_with_mobile <- student %>%
+  transmute(
+    books_scaled = books_to_01(ASBG04),
+    ASBG05A = yes_no_to_01(ASBG05A),
+    ASBG05B = yes_no_to_01(ASBG05B),
+    ASBG05C = yes_no_to_01(ASBG05C),
+    ASBG05D = yes_no_to_01(ASBG05D),
+    ASBG05E = yes_no_to_01(ASBG05E)
+  )
+
+home_items_without_mobile <- home_items_with_mobile %>%
+  select(-ASBG05E)
+
+
+# 4. Cronbach's alpha
+
+alpha_home_with_mobile <- psych::alpha(
+  home_items_with_mobile,
+  use = "pairwise"
+)
+
+alpha_home_without_mobile <- psych::alpha(
+  home_items_without_mobile,
+  use = "pairwise"
+)
+
+# 5. Main alpha results
+
+alpha_home_with_mobile$total
+alpha_home_without_mobile$total
+
+# 6. Alpha if item dropped
+
+alpha_home_with_mobile$alpha.drop
+alpha_home_without_mobile$alpha.drop
+
+# 7. Create summary table
+home_alpha_summary <- tibble(
+  index = c(
+    "Home support with mobile",
+    "Home support without mobile"
+  ),
+  n_items = c(
+    ncol(home_items_with_mobile),
+    ncol(home_items_without_mobile)
+  ),
+  cronbach_alpha = c(
+    alpha_home_with_mobile$total$raw_alpha,
+    alpha_home_without_mobile$total$raw_alpha
+  ),
+  standardized_alpha = c(
+    alpha_home_with_mobile$total$std.alpha,
+    alpha_home_without_mobile$total$std.alpha
+  )
+) %>%
+  mutate(
+    across(
+      c(cronbach_alpha, standardized_alpha),
+      ~ round(.x, 3)
+    )
+  )
+
+home_alpha_summary
+
+```
+
+```{r}
+library(dplyr)
+library(knitr)
+library(kableExtra)
+
+cronbach_summary <- tibble(
+  Index = c(
+    "Positive attitude",
+    "Negative attitude",
+    "Aligned attitude",
+    "Home support with mobile",
+    "Home support without mobile"
+  ),
+  `No. of items` = c(12, 7, 19, 6, 5),
+  `Cronbach's alpha` = round(c(
+    alpha_positive$total$raw_alpha,
+    alpha_negative$total$raw_alpha,
+    alpha_aligned$total$raw_alpha,
+    alpha_home_with_mobile$total$raw_alpha,
+    alpha_home_without_mobile$total$raw_alpha
+  ), 3),
+  Interpretation = c(
+    "Very high",
+    "Good",
+    "Very high",
+    "Low",
+    "Low, but improved"
+  )
+)
+
+cronbach_summary %>%
+  kable(
+    caption = "Table X. Internal Consistency of Constructed Indices",
+    align = c("l", "c", "c", "l"),
+    digits = 3
+  ) %>%
+  kable_styling(
+    full_width = FALSE,
+    position = "center"
+  )
+```
+
+

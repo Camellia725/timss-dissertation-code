@@ -1,0 +1,328 @@
+---
+title: "Item-Level Visualisations"
+output: html_document
+date: "2026-04-22"
+---
+# Package
+```{r warning=FALSE, message=FALSE}
+library(haven)
+library(survey)
+library(dplyr)
+library(ggplot2)
+options(survey.lonely.psu = "adjust")
+```
+# Prepare data
+```{r}
+data_file <- "asgnzlm7.sav"
+
+if (!file.exists(data_file)) {
+  stop("Data file not found. Please place asgnzlm7.sav in the data/ folder.")
+}
+
+student_raw <- read_sav(data_file)
+
+dir.create("outputs/figures", recursive = TRUE, showWarnings = FALSE)
+dir.create("outputs/tables", recursive = TRUE, showWarnings = FALSE)
+```
+
+### Classification 1 : Student Attitude & Confidence
+# Processing data
+```{r}
+# Create new 0-1 variables; do not overwrite original variables
+
+attitude_vars <- c(
+  "ASBM01",
+  "ASBM02A","ASBM02B","ASBM02C","ASBM02D","ASBM02E",
+  "ASBM02F","ASBM02G","ASBM02H","ASBM02I",
+  "ASBM05A","ASBM05B","ASBM05C","ASBM05D","ASBM05E",
+  "ASBM05F","ASBM05G","ASBM05H","ASBM05I"
+)
+
+student_attitude <- student_raw
+
+
+  
+for (v in attitude_vars) {
+  new_v <- paste0(v, "_01")
+  x <- as.numeric(zap_labels(student_raw[[v]]))
+  x <- ifelse(x %in% 1:4, 5 - x, NA)
+  student_attitude[[new_v]] <- (x - 1) / 3
+}
+
+attitude_vars_01 <- paste0(attitude_vars, "_01")
+
+
+```
+
+# Run 5 plausible values
+```{r}
+des_attitude <- svydesign(
+  ids = ~IDCLASS,
+  weights = ~TOTWGT,
+  data = student_attitude
+)
+
+all_attitude_results <- data.frame()
+
+for (j in seq_along(attitude_vars_01)) {
+  var01 <- attitude_vars_01[j]
+  original_var <- attitude_vars[j]
+  estimates <- numeric(5)
+
+  for (i in 1:5) {
+    pv <- paste0("ASMMAT0", i)
+    model_i <- svyglm(as.formula(paste(pv, "~", var01)), design = des_attitude)
+    estimates[i] <- coef(model_i)[var01]
+  }
+
+  all_attitude_results <- bind_rows(
+    all_attitude_results,
+    data.frame(
+      variable = original_var,
+      estimate = mean(estimates, na.rm = TRUE)
+    )
+  )
+}
+
+
+```
+
+
+
+# Ranked Importance
+```{r fig.width=10, fig.height=6, fig.align="center"}
+# Plot data
+plot_attitude <- all_attitude_results %>%
+  mutate(
+    abs_est = abs(estimate),
+    label = recode(variable,
+      ASBM01  = "Work on your own",
+      ASBM02A = "Enjoy learning mathematics",
+      ASBM02B = "Wish not to study math",
+      ASBM02C = "Math is boring",
+      ASBM02D = "Learn interesting things",
+      ASBM02E = "Like mathematics",
+      ASBM02F = "Schoolwork involves numbers",
+      ASBM02G = "Like math problems",
+      ASBM02H = "Look forward to math lessons",
+      ASBM02I = "Math favorite subject",
+      ASBM05A = "Usually do well in math",
+      ASBM05B = "Harder for me than others",
+      ASBM05C = "Just not good in math",
+      ASBM05D = "Learn quickly in mathematics",
+      ASBM05E = "Math makes me nervous",
+      ASBM05F = "Good at working out problems",
+      ASBM05G = "I am good at mathematics",
+      ASBM05H = "Mathematics harder for me",
+      ASBM05I = "Math makes me confused"
+    )
+  ) %>%
+  arrange(desc(abs_est))
+
+plot_attitude$label <- factor(plot_attitude$label, levels = rev(plot_attitude$label))
+
+# Attitude plot
+p_attitude <- ggplot(plot_attitude, aes(x = label, y = estimate)) +
+  geom_col(width = 0.7, fill = "steelblue") +
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = 0.5) +
+  coord_flip() +
+  labs(
+    title = "Item-Level Associations with Math Achievement",
+    x = "Statement",
+    y = "Effect of change from 0 to 1\nPositive: Better achievement | Negative: Worse achievement"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.margin = margin(t = 15, r = 15, b = 20, l = 20, unit = "mm"),
+    axis.text.y = element_text(size = 14),
+    axis.text.x = element_text(size = 11),
+    axis.title.y = element_text(size = 14, margin = margin(r = 10)),
+    axis.title.x = element_text(size = 13, margin = margin(t = 10)),
+    plot.title = element_text(hjust = 0.5, size = 16, margin = margin(b = 15))
+  )
+
+p_attitude
+ggsave(
+  filename = "outputs/figures/figure_4_1_attitude_items.png",
+  plot = p_attitude,
+  width = 10,
+  height = 6,
+  dpi = 300
+)
+```
+
+
+### Classification 2 : Home Support
+# Precessing data
+```{r}
+student_home <- student_raw
+
+# Books at home: original 1-5, rescale to 0-1
+student_home$ASBG04_01 <- student_raw$ASBG04 %>%
+  zap_labels() %>%
+  as.numeric()
+
+student_home$ASBG04_01 <- ifelse(
+  student_home$ASBG04_01 %in% 1:5,
+  (student_home$ASBG04_01 - 1) / 4,
+  NA
+)
+
+# Binary home resources: Yes = 1, No = 2 --> Yes = 1, No = 0
+home_binary <- c("ASBG05A", "ASBG05B", "ASBG05C", "ASBG05D", "ASBG05E")
+
+for (v in home_binary) {
+  new_v <- paste0(v, "_01")
+  
+  temp <- student_raw[[v]] %>%
+    zap_labels() %>%
+    as.numeric()
+  
+  student_home[[new_v]] <- ifelse(
+    temp == 1, 1,
+    ifelse(temp == 2, 0, NA)
+  )
+}
+
+home_vars <- c("ASBG04", "ASBG05A", "ASBG05B", "ASBG05C", "ASBG05D", "ASBG05E")
+home_vars_01 <- paste0(home_vars, "_01")
+```
+
+# Run 5 plausible values
+```{r}
+# Survey design
+des_home <- svydesign(
+  ids = ~IDCLASS,
+  weights = ~TOTWGT,
+  data = student_home
+)
+
+# Run five plausible values manually and average estimates
+all_home_results <- data.frame()
+
+for (j in seq_along(home_vars_01)) {
+  
+  var01 <- home_vars_01[j]
+  original_var <- home_vars[j]
+  
+  estimates <- numeric(5)
+  
+  for (i in 1:5) {
+    pv <- paste0("ASMMAT0", i)
+    formula_i <- as.formula(paste(pv, "~", var01))
+    model_i <- svyglm(formula_i, design = des_home)
+    estimates[i] <- coef(model_i)[var01]
+  }
+  
+  all_home_results <- bind_rows(
+    all_home_results,
+    data.frame(
+      variable = original_var,
+      variable_01 = var01,
+      estimate = mean(estimates, na.rm = TRUE)
+    )
+  )
+}
+```
+
+
+# Ranked Importance
+```{r fig.width=11, fig.height=6, fig.align="center"}
+plot_home <- all_home_results %>%
+  mutate(
+    abs_est = abs(estimate),
+    label = recode(variable,
+      ASBG04  = "Books at home",
+      ASBG05A = "Computer/Tablet",
+      ASBG05B = "Study desk/table",
+      ASBG05C = "Own room",
+      ASBG05D = "Internet connection",
+      ASBG05E = "Own mobile phone"
+    )
+  ) %>%
+  arrange(desc(abs_est))
+
+plot_home$label <- factor(plot_home$label, levels = rev(plot_home$label))
+
+# Home plot
+p_home <- ggplot(plot_home, aes(x = label, y = estimate)) +
+  geom_col(width = 0.7, fill = "steelblue") +
+  geom_hline(yintercept = 0, linetype = "dashed", linewidth = 0.5) +
+  coord_flip() +
+  labs(
+    title = "Item-Level Associations with Home Support Variables",
+    x = "Home Support Variables",
+    y = "Effect of change from 0 to 1\nPositive: Better achievement | Negative: Worse achievement"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.margin = margin(t = 15, r = 15, b = 20, l = 20, unit = "mm"),
+    axis.text.y = element_text(size = 14),
+    axis.text.x = element_text(size = 11),
+    axis.title.y = element_text(size = 14, margin = margin(r = 10)),
+    axis.title.x = element_text(size = 13, margin = margin(t = 10)),
+    plot.title = element_text(hjust = 0.5, size = 16, margin = margin(b = 15))
+  )
+
+p_home
+
+ggsave(
+  filename = "outputs/figures/figure_4_2_home_support_items.png",
+  plot = p_home,
+  width = 11,
+  height = 6,
+  dpi = 300
+)
+```
+
+```{r}
+student_percent <- student_raw
+
+home_binary_vars <- c("ASBG05A", "ASBG05B", "ASBG05C", "ASBG05D", "ASBG05E")
+
+home_labels <- c(
+  ASBG05A = "Computer/tablet",
+  ASBG05B = "Study desk/table",
+  ASBG05C = "Own room",
+  ASBG05D = "Internet connection",
+  ASBG05E = "Own mobile phone"
+)
+
+for (v in home_binary_vars) {
+  x <- as.numeric(zap_labels(student_percent[[v]]))
+  student_percent[[paste0(v, "_yes")]] <- ifelse(x == 1, 1, ifelse(x == 2, 0, NA))
+}
+
+des_percent <- svydesign(
+  ids = ~IDCLASS,
+  weights = ~TOTWGT,
+  data = student_percent
+)
+
+home_percent <- lapply(home_binary_vars, function(v) {
+  var_yes <- paste0(v, "_yes")
+  
+  est <- svymean(
+    as.formula(paste0("~", var_yes)),
+    des_percent,
+    na.rm = TRUE
+  )
+  
+  data.frame(
+    variable = v,
+    item = home_labels[[v]],
+    percent_yes = round(as.numeric(est) * 100, 1)
+  )
+}) %>%
+  bind_rows() %>%
+  arrange(desc(percent_yes))
+
+home_percent
+
+write.csv(
+  home_percent,
+  file = "outputs/tables/table_4_1_home_resource_percentages.csv",
+  row.names = FALSE
+)
+```
+

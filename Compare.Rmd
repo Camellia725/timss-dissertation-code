@@ -1,0 +1,1230 @@
+---
+title: "Compare"
+output: html_document
+date: "2026-05-30"
+---
+
+# Package
+```{r warning=FALSE, message=FALSE}
+library(haven)
+library(dplyr)
+library(ggplot2)
+library(scales)
+library(stringr)
+library(patchwork)
+```
+# Load data
+```{r}
+# Load data
+
+read_timss <- function(filename) {
+  data_file <- file.path("data", filename)
+  
+  if (!file.exists(data_file)) {
+    data_file <- filename
+  }
+  
+  if (!file.exists(data_file)) {
+    stop(paste0(
+      "Data file not found: ", filename,
+      ". Please place it either in the data/ folder or in the same folder as this Rmd file."
+    ))
+  }
+  
+  haven::read_sav(data_file)
+}
+
+dir.create("outputs/figures", recursive = TRUE, showWarnings = FALSE)
+dir.create("outputs/tables", recursive = TRUE, showWarnings = FALSE)
+
+student_g4 <- read_timss("asgnzlm7.sav")
+student_g8 <- read_timss("bsgnzlm7.sav")
+student_g4_2019 <- student_g4
+student_g4_2023 <- read_timss("asgnzlm8.sav")
+```
+
+
+
+G4 vs G8
+----------------------------------------------
+```{r}
+
+# 1. Define attitude items
+
+# Grade 4: positive items
+g4_att_pos <- c(
+  "ASBM01",
+  "ASBM02A", "ASBM02D", "ASBM02E", "ASBM02F",
+  "ASBM02G", "ASBM02H", "ASBM02I",
+  "ASBM05A", "ASBM05D", "ASBM05F", "ASBM05G"
+)
+
+# Grade 4: negative items
+g4_att_neg <- c(
+  "ASBM02B", "ASBM02C",
+  "ASBM05B", "ASBM05C", "ASBM05E", "ASBM05H", "ASBM05I"
+)
+
+# Grade 8: positive items
+g8_att_pos <- c(
+  "BSBM15",
+  "BSBM16A", "BSBM16D", "BSBM16E", "BSBM16F",
+  "BSBM16G", "BSBM16H", "BSBM16I",
+  "BSBM19A", "BSBM19D", "BSBM19F", "BSBM19G"
+)
+# Grade 8: negative items
+g8_att_neg <- c(
+  "BSBM16B", "BSBM16C",
+  "BSBM19B", "BSBM19C", "BSBM19E", "BSBM19H", "BSBM19I"
+)
+
+
+
+# 2. Function: create aligned attitude score
+
+to_numeric_1_4 <- function(x) {
+  
+  x <- haven::zap_labels(x)
+  x <- suppressWarnings(as.numeric(x))
+  
+  x[!(x %in% c(1, 2, 3, 4))] <- NA_real_
+  
+  return(x)
+}
+
+create_attitude_score <- function(data, positive_vars, negative_vars) {
+  
+  positive_vars <- intersect(positive_vars, names(data))
+  negative_vars <- intersect(negative_vars, names(data))
+  
+  if (length(positive_vars) + length(negative_vars) == 0) {
+    stop("No attitude variables were found in this dataset. Please check variable names.")
+  }
+  
+  positive_recoded_vars <- paste0(positive_vars, "_recoded")
+  negative_recoded_vars <- paste0(negative_vars, "_recoded")
+  all_recoded_vars <- c(positive_recoded_vars, negative_recoded_vars)
+  
+  data2 <- data
+  
+  # Convert attitude items to numeric 1-4
+  data2[positive_vars] <- lapply(data2[positive_vars], to_numeric_1_4)
+  data2[negative_vars] <- lapply(data2[negative_vars], to_numeric_1_4)
+  
+  # Positive items: reverse code
+  data2[positive_recoded_vars] <- lapply(
+    data2[positive_vars],
+    function(x) 5 - x
+  )
+  
+  # Negative items: keep original direction
+  data2[negative_recoded_vars] <- data2[negative_vars]
+  
+  # Average all aligned items
+  data2$aligned_attitude <- rowMeans(
+    data2[, all_recoded_vars, drop = FALSE],
+    na.rm = TRUE
+  )
+  
+  data2$aligned_attitude[is.nan(data2$aligned_attitude)] <- NA_real_
+  
+  # Four attitude groups
+  data2$attitude_group <- dplyr::case_when(
+    is.na(data2$aligned_attitude) ~ NA_character_,
+    data2$aligned_attitude >= 1.00 & data2$aligned_attitude < 1.75 ~ "Very Negative",
+    data2$aligned_attitude >= 1.75 & data2$aligned_attitude < 2.50 ~ "Somewhat Negative",
+    data2$aligned_attitude >= 2.50 & data2$aligned_attitude < 3.25 ~ "Somewhat Positive",
+    data2$aligned_attitude >= 3.25 & data2$aligned_attitude <= 4.00 ~ "Very Positive",
+    TRUE ~ NA_character_
+  )
+  
+  data2$attitude_group <- factor(
+    data2$attitude_group,
+    levels = c(
+      "Very Negative",
+      "Somewhat Negative",
+      "Somewhat Positive",
+      "Very Positive"
+    )
+  )
+  
+  return(data2)
+}
+
+
+# 3. Create attitude scores
+
+student_g4_att <- create_attitude_score(
+  data = student_g4,
+  positive_vars = g4_att_pos,
+  negative_vars = g4_att_neg
+)
+
+student_g8_att <- create_attitude_score(
+  data = student_g8,
+  positive_vars = g8_att_pos,
+  negative_vars = g8_att_neg
+)
+
+
+# 4. Function: prepare plot data
+
+prepare_plot_data <- function(data, grade, pv_vars, weight_var = "TOTWGT") {
+  
+  pv_vars <- intersect(pv_vars, names(data))
+  
+  if (length(pv_vars) == 0) {
+    stop("No plausible value variables were found. Please check PV variable names.")
+  }
+  
+  if (!(weight_var %in% names(data))) {
+    stop("Weight variable was not found. Please check weight variable name.")
+  }
+  
+  data2 <- data
+  
+  data2[pv_vars] <- lapply(data2[pv_vars], function(x) {
+    x <- haven::zap_labels(x)
+    suppressWarnings(as.numeric(x))
+  })
+  
+  data2$weight <- haven::zap_labels(data2[[weight_var]])
+  data2$weight <- suppressWarnings(as.numeric(data2$weight))
+  
+  data2$grade <- grade
+  
+  data2$math_score <- rowMeans(
+    data2[, pv_vars, drop = FALSE],
+    na.rm = TRUE
+  )
+  
+  data2$math_score[is.nan(data2$math_score)] <- NA_real_
+  
+  plot_data <- data2 %>%
+    filter(
+      !is.na(attitude_group),
+      !is.na(math_score),
+      !is.na(weight)
+    ) %>%
+    group_by(grade, attitude_group) %>%
+    summarise(
+      weighted_n = sum(weight, na.rm = TRUE),
+      mean_math_score = weighted.mean(math_score, weight, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    group_by(grade) %>%
+    mutate(
+      proportion = weighted_n / sum(weighted_n)
+    ) %>%
+    ungroup()
+  
+  return(plot_data)
+}
+
+# 5. Prepare Grade 4 and Grade 8 plot data
+
+plot_g4 <- prepare_plot_data(
+  data = student_g4_att,
+  grade = "Grade 4",
+  pv_vars = paste0("ASMMAT0", 1:5)
+)
+
+plot_g8 <- prepare_plot_data(
+  data = student_g8_att,
+  grade = "Grade 8",
+  pv_vars = paste0("BSMMAT0", 1:5)
+)
+
+plot_data <- bind_rows(plot_g4, plot_g8)
+
+plot_data
+```
+
+
+```{r}
+# 6. Plot: bar + line with dual y-axis
+left_axis_max <- 0.90
+right_axis_max <- 700
+scale_factor <- right_axis_max / left_axis_max
+
+attitude_plot <- ggplot(plot_data, aes(x = attitude_group)) +
+  
+  # Bar chart: proportion of students
+  geom_col(
+    aes(y = proportion, fill = grade),
+    position = position_dodge(width = 0.75),
+    width = 0.65,
+    alpha = 0.7
+  ) +
+  
+  # Line chart: mean mathematics score
+  geom_line(
+    aes(
+      y = mean_math_score / scale_factor,
+      group = grade,
+      color = grade,
+      linetype = grade
+    ),
+    position = position_dodge(width = 0.75),
+    linewidth = 1.3
+  ) +
+  
+  geom_point(
+    aes(
+      y = mean_math_score / scale_factor,
+      color = grade,
+      shape = grade
+    ),
+    position = position_dodge(width = 0.75),
+    size = 3.5
+  ) +
+  
+  scale_y_continuous(
+  name = "Proportion of Students",
+  labels = percent_format(accuracy = 1),
+  limits = c(0, left_axis_max),
+  breaks = seq(0, left_axis_max, by = 0.10),
+  expand = expansion(mult = c(0, 0.02)),
+  sec.axis = sec_axis(
+    ~ . * scale_factor,
+    breaks = seq(0, right_axis_max, by = 100),
+    name = "Mean Mathematics Score"
+  )
+) +
+  
+  scale_fill_manual(
+    values = c(
+      "Grade 4" = "#E7968B",
+      "Grade 8" = "#6EC5CC"
+    )
+  ) +
+  
+  scale_color_manual(
+    values = c(
+      "Grade 4" = "#8B0000",
+      "Grade 8" = "#005F73"
+    )
+  ) +
+  
+  scale_x_discrete(
+    labels = function(x) stringr::str_wrap(x, width = 16)
+  ) +
+  
+  labs(
+    x = "Student Attitude Group",
+    fill = "Grade",
+    color = "Grade",
+    linetype = "Grade",
+    shape = "Grade",
+    title = "Student Attitudes and Mathematics Achievement",
+    subtitle = "TIMSS 2019 New Zealand Grade 4 and Grade 8"
+  ) +
+  
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top",
+    axis.text.x = element_text(angle = 0, hjust = 0.5),
+    axis.title.y.left = element_text(margin = margin(r = 10)),
+    axis.title.y.right = element_text(margin = margin(l = 10))
+  )
+
+attitude_plot
+```
+
+----------------------------------------------------------------
+```{r}
+
+# 1. Define home support items
+
+# Grade 4
+g4_books_var <- "ASBG04"
+
+g4_home_vars <- c(
+  "ASBG05A",  # computer/tablet
+  "ASBG05B",  # study desk
+  "ASBG05C",  # own room
+  "ASBG05D"   # internet connection
+)
+
+# Grade 8
+g8_books_var <- "BSBG04"
+
+g8_home_vars <- c(
+  "BSBG05A",  # computer/tablet
+  "BSBG05B",  # study desk
+  "BSBG05C",  # own room
+  "BSBG05D"   # internet connection
+)
+
+
+# 2. Helper functions
+
+# Books at home: original coding is 1-5
+# Recode to 0-1
+to_books_01 <- function(x) {
+  
+  x <- haven::zap_labels(x)
+  x <- suppressWarnings(as.numeric(x))
+  
+  x[!(x %in% c(1, 2, 3, 4, 5))] <- NA_real_
+  
+  x_scaled <- (x - 1) / 4
+  
+  return(x_scaled)
+}
+
+
+# Home resources: original coding is 1 = Yes, 2 = No
+# Recode to Yes = 1, No = 0
+to_yes_no_01 <- function(x) {
+  
+  x <- haven::zap_labels(x)
+  x <- suppressWarnings(as.numeric(x))
+  
+  x_recoded <- dplyr::case_when(
+    x == 1 ~ 1,
+    x == 2 ~ 0,
+    TRUE ~ NA_real_
+  )
+  
+  return(x_recoded)
+}
+
+ 
+# 3. Function: create home support score 
+
+create_home_support_score <- function(data, books_var, home_vars) {
+  
+  books_var <- intersect(books_var, names(data))
+  home_vars <- intersect(home_vars, names(data))
+  
+  if (length(books_var) == 0) {
+    stop("Books variable was not found. Please check variable name.")
+  }
+  
+  if (length(home_vars) == 0) {
+    stop("No home support variables were found. Please check variable names.")
+  }
+  
+  data2 <- data
+  
+  # Books: 0-1
+  data2$books_scaled <- to_books_01(data2[[books_var]])
+  
+  # Home resources: 0-1
+  home_recoded_vars <- paste0(home_vars, "_recoded")
+  
+  data2[home_recoded_vars] <- lapply(
+    data2[home_vars],
+    to_yes_no_01
+  )
+  
+  # Average all home support items
+  all_home_items <- c("books_scaled", home_recoded_vars)
+  
+  data2$home_support <- rowMeans(
+    data2[, all_home_items, drop = FALSE],
+    na.rm = TRUE
+  )
+  
+  data2$home_support[is.nan(data2$home_support)] <- NA_real_
+  
+  # Three home support groups
+  data2$home_support_group <- dplyr::case_when(
+    is.na(data2$home_support) ~ NA_character_,
+    data2$home_support >= 0.00 & data2$home_support < 1/3 ~ "Less Support",
+    data2$home_support >= 1/3 & data2$home_support < 2/3 ~ "Some Support",
+    data2$home_support >= 2/3 & data2$home_support <= 1.00 ~ "More Support",
+    TRUE ~ NA_character_
+  )
+  
+  data2$home_support_group <- factor(
+    data2$home_support_group,
+    levels = c(
+      "Less Support",
+      "Some Support",
+      "More Support"
+    )
+  )
+  
+  return(data2)
+}
+
+ 
+# 4. Create home support scores 
+
+student_g4_home <- create_home_support_score(
+  data = student_g4,
+  books_var = g4_books_var,
+  home_vars = g4_home_vars
+)
+
+student_g8_home <- create_home_support_score(
+  data = student_g8,
+  books_var = g8_books_var,
+  home_vars = g8_home_vars
+)
+
+ 
+# 5. Function: prepare plot data 
+
+prepare_home_plot_data <- function(data, grade, pv_vars, weight_var = "TOTWGT") {
+  
+  pv_vars <- intersect(pv_vars, names(data))
+  
+  if (length(pv_vars) == 0) {
+    stop("No plausible value variables were found. Please check PV variable names.")
+  }
+  
+  if (!(weight_var %in% names(data))) {
+    stop("Weight variable was not found. Please check weight variable name.")
+  }
+  
+  data2 <- data
+  
+  data2[pv_vars] <- lapply(data2[pv_vars], function(x) {
+    x <- haven::zap_labels(x)
+    suppressWarnings(as.numeric(x))
+  })
+  
+  data2$weight <- haven::zap_labels(data2[[weight_var]])
+  data2$weight <- suppressWarnings(as.numeric(data2$weight))
+  
+  data2$grade <- grade
+  
+  data2$math_score <- rowMeans(
+    data2[, pv_vars, drop = FALSE],
+    na.rm = TRUE
+  )
+  
+  data2$math_score[is.nan(data2$math_score)] <- NA_real_
+  
+  plot_data <- data2 %>%
+    filter(
+      !is.na(home_support_group),
+      !is.na(math_score),
+      !is.na(weight)
+    ) %>%
+    group_by(grade, home_support_group) %>%
+    summarise(
+      weighted_n = sum(weight, na.rm = TRUE),
+      mean_math_score = weighted.mean(math_score, weight, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    group_by(grade) %>%
+    mutate(
+      proportion = weighted_n / sum(weighted_n)
+    ) %>%
+    ungroup()
+  
+  return(plot_data)
+}
+
+ 
+# 6. Prepare Grade 4 and Grade 8 plot data 
+
+plot_g4_home <- prepare_home_plot_data(
+  data = student_g4_home,
+  grade = "Grade 4",
+  pv_vars = paste0("ASMMAT0", 1:5)
+)
+
+plot_g8_home <- prepare_home_plot_data(
+  data = student_g8_home,
+  grade = "Grade 8",
+  pv_vars = paste0("BSMMAT0", 1:5)
+)
+
+home_plot_data <- bind_rows(plot_g4_home, plot_g8_home)
+
+home_plot_data
+```
+
+```{r} 
+# 7. Plot: bar + line with dual y-axis 
+
+left_axis_max <- 0.90
+right_axis_max <- 700
+scale_factor <- right_axis_max / left_axis_max
+
+home_support_plot <- ggplot(home_plot_data, aes(x = home_support_group)) +
+  
+  # Bar chart: proportion of students
+  geom_col(
+    aes(y = proportion, fill = grade),
+    position = position_dodge(width = 0.75),
+    width = 0.65,
+    alpha = 0.7
+  ) +
+  
+  # Line chart: mean mathematics score
+  geom_line(
+    aes(
+      y = mean_math_score / scale_factor,
+      group = grade,
+      color = grade,
+      linetype = grade
+    ),
+    position = position_dodge(width = 0.75),
+    linewidth = 1.3
+  ) +
+  
+  geom_point(
+    aes(
+      y = mean_math_score / scale_factor,
+      color = grade,
+      shape = grade
+    ),
+    position = position_dodge(width = 0.75),
+    size = 3.5
+  ) +
+  
+  scale_y_continuous(
+  name = "Proportion of Students",
+  labels = percent_format(accuracy = 1),
+  limits = c(0, left_axis_max),
+  breaks = seq(0, left_axis_max, by = 0.10),
+  expand = expansion(mult = c(0, 0.02)),
+  sec.axis = sec_axis(
+    ~ . * scale_factor,
+    breaks = seq(0, right_axis_max, by = 100),
+    name = "Mean Mathematics Score"
+  )
+) +
+  
+  scale_fill_manual(
+    values = c(
+      "Grade 4" = "#E7968B",
+      "Grade 8" = "#6EC5CC"
+    )
+  ) +
+  
+  scale_color_manual(
+    values = c(
+      "Grade 4" = "#8B0000",
+      "Grade 8" = "#005F73"
+    )
+  ) +
+  
+  scale_x_discrete(
+    labels = function(x) stringr::str_wrap(x, width = 16)
+  ) +
+  
+  labs(
+    x = "Home Support Group",
+    fill = "Grade",
+    color = "Grade",
+    linetype = "Grade",
+    shape = "Grade",
+    title = "Home Support and Mathematics Achievement",
+    subtitle = "TIMSS 2019 New Zealand Grade 4 and Grade 8"
+  ) +
+  
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top",
+    axis.text.x = element_text(angle = 0, hjust = 0.5),
+    axis.title.y.left = element_text(margin = margin(r = 10)),
+    axis.title.y.right = element_text(margin = margin(l = 10))
+  )
+
+home_support_plot
+```
+
+
+2019 vs 2023
+------------------------------------------------------------------------
+```{r}
+  
+# 1. Define attitude items 
+
+# Original full item lists
+student_g4_2019 <- student_g4
+g4_att_pos <- c(
+  "ASBM01",
+  "ASBM02A", "ASBM02D", "ASBM02E", "ASBM02F",
+  "ASBM02G", "ASBM02H", "ASBM02I",
+  "ASBM05A", "ASBM05D", "ASBM05F", "ASBM05G"
+)
+
+g4_att_neg <- c(
+  "ASBM02B", "ASBM02C",
+  "ASBM05B", "ASBM05C", "ASBM05E", "ASBM05H", "ASBM05I"
+)
+
+ 
+# 2. Keep only common items 
+
+g4_att_pos_common <- Reduce(
+  intersect,
+  list(g4_att_pos, names(student_g4_2019), names(student_g4_2023))
+)
+
+g4_att_neg_common <- Reduce(
+  intersect,
+  list(g4_att_neg, names(student_g4_2019), names(student_g4_2023))
+)
+
+g4_att_pos_common
+g4_att_neg_common
+ 
+# 3. Function: convert to numeric 1-4 
+
+to_numeric_1_4 <- function(x) {
+  
+  x <- haven::zap_labels(x)
+  x <- suppressWarnings(as.numeric(x))
+  
+  x[!(x %in% c(1, 2, 3, 4))] <- NA_real_
+  
+  return(x)
+}
+ 
+# 4. Function: create aligned attitude score 
+
+create_attitude_score <- function(data, positive_vars, negative_vars) {
+  
+  positive_vars <- intersect(positive_vars, names(data))
+  negative_vars <- intersect(negative_vars, names(data))
+  
+  if (length(positive_vars) + length(negative_vars) == 0) {
+    stop("No attitude variables were found in this dataset. Please check variable names.")
+  }
+  
+  positive_recoded_vars <- paste0(positive_vars, "_recoded")
+  negative_recoded_vars <- paste0(negative_vars, "_recoded")
+  all_recoded_vars <- c(positive_recoded_vars, negative_recoded_vars)
+  
+  data2 <- data
+  
+  # Convert to numeric 1-4
+  data2[positive_vars] <- lapply(data2[positive_vars], to_numeric_1_4)
+  data2[negative_vars] <- lapply(data2[negative_vars], to_numeric_1_4)
+  
+  # Positive items: reverse code
+  data2[positive_recoded_vars] <- lapply(
+    data2[positive_vars],
+    function(x) 5 - x
+  )
+  
+  # Negative items: keep original direction
+  data2[negative_recoded_vars] <- data2[negative_vars]
+  
+  # Average aligned attitude
+  data2$aligned_attitude <- rowMeans(
+    data2[, all_recoded_vars, drop = FALSE],
+    na.rm = TRUE
+  )
+  
+  data2$aligned_attitude[is.nan(data2$aligned_attitude)] <- NA_real_
+  
+  # Four groups
+  data2$attitude_group <- dplyr::case_when(
+    is.na(data2$aligned_attitude) ~ NA_character_,
+    data2$aligned_attitude >= 1.00 & data2$aligned_attitude < 1.75 ~ "Very Negative",
+    data2$aligned_attitude >= 1.75 & data2$aligned_attitude < 2.50 ~ "Somewhat Negative",
+    data2$aligned_attitude >= 2.50 & data2$aligned_attitude < 3.25 ~ "Somewhat Positive",
+    data2$aligned_attitude >= 3.25 & data2$aligned_attitude <= 4.00 ~ "Very Positive",
+    TRUE ~ NA_character_
+  )
+  
+  data2$attitude_group <- factor(
+    data2$attitude_group,
+    levels = c(
+      "Very Negative",
+      "Somewhat Negative",
+      "Somewhat Positive",
+      "Very Positive"
+    )
+  )
+  
+  return(data2)
+}
+ 
+# 5. Create attitude scores 
+
+student_g4_2019_att <- create_attitude_score(
+  data = student_g4_2019,
+  positive_vars = g4_att_pos_common,
+  negative_vars = g4_att_neg_common
+)
+
+student_g4_2023_att <- create_attitude_score(
+  data = student_g4_2023,
+  positive_vars = g4_att_pos_common,
+  negative_vars = g4_att_neg_common
+)
+ 
+# 6. Function: prepare plot data 
+
+prepare_year_plot_data <- function(data, year, pv_vars, weight_var = "TOTWGT") {
+  
+  pv_vars <- intersect(pv_vars, names(data))
+  
+  if (length(pv_vars) == 0) {
+    stop("No plausible value variables were found. Please check PV variable names.")
+  }
+  
+  if (!(weight_var %in% names(data))) {
+    stop("Weight variable was not found. Please check weight variable name.")
+  }
+  
+  data2 <- data
+  
+  data2[pv_vars] <- lapply(data2[pv_vars], function(x) {
+    x <- haven::zap_labels(x)
+    suppressWarnings(as.numeric(x))
+  })
+  
+  data2$weight <- haven::zap_labels(data2[[weight_var]])
+  data2$weight <- suppressWarnings(as.numeric(data2$weight))
+  
+  data2$year <- year
+  
+  data2$math_score <- rowMeans(
+    data2[, pv_vars, drop = FALSE],
+    na.rm = TRUE
+  )
+  
+  data2$math_score[is.nan(data2$math_score)] <- NA_real_
+  
+  plot_data <- data2 %>%
+    filter(
+      !is.na(attitude_group),
+      !is.na(math_score),
+      !is.na(weight)
+    ) %>%
+    group_by(year, attitude_group) %>%
+    summarise(
+      weighted_n = sum(weight, na.rm = TRUE),
+      mean_math_score = weighted.mean(math_score, weight, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    group_by(year) %>%
+    mutate(
+      proportion = weighted_n / sum(weighted_n)
+    ) %>%
+    ungroup()
+  
+  return(plot_data)
+}
+ 
+# 7. Prepare plot data 
+
+plot_2019 <- prepare_year_plot_data(
+  data = student_g4_2019_att,
+  year = "2019",
+  pv_vars = paste0("ASMMAT0", 1:5)
+)
+
+plot_2023 <- prepare_year_plot_data(
+  data = student_g4_2023_att,
+  year = "2023",
+  pv_vars = paste0("ASMMAT0", 1:5)
+)
+
+attitude_year_plot_data <- bind_rows(plot_2019, plot_2023)
+
+attitude_year_plot_data
+
+```
+
+```{r} 
+# 8. Plot: bar + line with dual y-axis 
+
+left_axis_max <- 0.90
+right_axis_max <- 700
+scale_factor <- right_axis_max / left_axis_max
+
+attitude_year_plot <- ggplot(
+  attitude_year_plot_data,
+  aes(x = attitude_group)
+) +
+  
+  # Bar chart: proportion of students
+  geom_col(
+    aes(y = proportion, fill = year),
+    position = position_dodge(width = 0.75),
+    width = 0.65,
+    alpha = 0.7
+  ) +
+  
+  # Line chart: mean mathematics score
+  geom_line(
+    aes(
+      y = mean_math_score / scale_factor,
+      group = year,
+      color = year,
+      linetype = year
+    ),
+    position = position_dodge(width = 0.75),
+    linewidth = 1.3
+  ) +
+  
+  geom_point(
+    aes(
+      y = mean_math_score / scale_factor,
+      color = year,
+      shape = year
+    ),
+    position = position_dodge(width = 0.75),
+    size = 3.5
+  ) +
+  
+  scale_y_continuous(
+  name = "Proportion of Students",
+  labels = percent_format(accuracy = 1),
+  limits = c(0, left_axis_max),
+  breaks = seq(0, left_axis_max, by = 0.10),
+  expand = expansion(mult = c(0, 0.02)),
+  sec.axis = sec_axis(
+    ~ . * scale_factor,
+    breaks = seq(0, right_axis_max, by = 100),
+    name = "Mean Mathematics Score"
+  )
+) +
+  
+  scale_fill_manual(
+    values = c(
+      "2019" = "#E7968B",
+      "2023" = "#6EC5CC"
+    )
+  ) +
+  
+  scale_color_manual(
+    values = c(
+      "2019" = "#8B0000",
+      "2023" = "#005F73"
+    )
+  ) +
+  
+  scale_x_discrete(
+    labels = function(x) stringr::str_wrap(x, width = 16)
+  ) +
+  
+  labs(
+    x = "Student Attitude Group",
+    fill = "Year",
+    color = "Year",
+    linetype = "Year",
+    shape = "Year",
+    title = "Student Attitudes and Mathematics Achievement",
+    subtitle = "TIMSS New Zealand Grade 4: 2019 and 2023"
+  ) +
+  
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top",
+    axis.text.x = element_text(angle = 0, hjust = 0.5),
+    axis.title.y.left = element_text(margin = margin(r = 10)),
+    axis.title.y.right = element_text(margin = margin(l = 10))
+  )
+
+attitude_year_plot
+```
+
+```{r}
+# =========================
+# 1. Load packages and data
+# =========================
+
+student_g4_2019 <- student_g4
+
+# Books: 1-5 -> 0-1
+to_books_01 <- function(x) {
+  x <- haven::zap_labels(x)
+  x <- suppressWarnings(as.numeric(x))
+  x[!(x %in% c(1, 2, 3, 4, 5))] <- NA_real_
+  (x - 1) / 4
+}
+
+# Yes/No: 1 = Yes, 2 = No -> 1/0
+to_yes_no_01 <- function(x) {
+  x <- haven::zap_labels(x)
+  x <- suppressWarnings(as.numeric(x))
+  
+  dplyr::case_when(
+    x == 1 ~ 1,
+    x == 2 ~ 0,
+    TRUE ~ NA_real_
+  )
+}
+
+create_home_support_2019 <- function(data) {
+  
+  data2 <- data %>%
+    mutate(
+      books_scaled = to_books_01(ASBG04),
+      computer_access = to_yes_no_01(ASBG05A),   # computer/tablet
+      study_desk = to_yes_no_01(ASBG05B),
+      own_room = to_yes_no_01(ASBG05C),
+      internet_access = to_yes_no_01(ASBG05D)
+    )
+  
+  data2$home_support <- rowMeans(
+    data2[, c("books_scaled", "computer_access", "study_desk", "own_room", "internet_access")],
+    na.rm = TRUE
+  )
+  
+  data2$home_support[is.nan(data2$home_support)] <- NA_real_
+  
+  data2$home_support_group <- case_when(
+    is.na(data2$home_support) ~ NA_character_,
+    data2$home_support >= 0.00 & data2$home_support < 1/3 ~ "Less Support",
+    data2$home_support >= 1/3 & data2$home_support < 2/3 ~ "Some Support",
+    data2$home_support >= 2/3 & data2$home_support <= 1.00 ~ "More Support",
+    TRUE ~ NA_character_
+  )
+  
+  data2$home_support_group <- factor(
+    data2$home_support_group,
+    levels = c("Less Support", "Some Support", "More Support")
+  )
+  
+  return(data2)
+}
+
+create_home_support_2023 <- function(data) {
+  
+  data2 <- data %>%
+    mutate(
+      books_scaled = to_books_01(ASBG04),
+      own_computer = to_yes_no_01(ASBG05A),
+      shared_computer = to_yes_no_01(ASBG05B),
+      internet_access = to_yes_no_01(ASBG05D),
+      study_desk = to_yes_no_01(ASBG05E),
+      own_room = to_yes_no_01(ASBG05F)
+    )
+  
+  # Harmonised computer access:
+  # 1 if own OR shared computer is available
+  data2$computer_access <- dplyr::case_when(
+    data2$own_computer == 1 | data2$shared_computer == 1 ~ 1,
+    data2$own_computer == 0 & data2$shared_computer == 0 ~ 0,
+    !is.na(data2$own_computer) & is.na(data2$shared_computer) ~ data2$own_computer,
+    is.na(data2$own_computer) & !is.na(data2$shared_computer) ~ data2$shared_computer,
+    TRUE ~ NA_real_
+  )
+  
+  data2$home_support <- rowMeans(
+    data2[, c("books_scaled", "computer_access", "study_desk", "own_room", "internet_access")],
+    na.rm = TRUE
+  )
+  
+  data2$home_support[is.nan(data2$home_support)] <- NA_real_
+  
+  data2$home_support_group <- case_when(
+    is.na(data2$home_support) ~ NA_character_,
+    data2$home_support >= 0.00 & data2$home_support < 1/3 ~ "Less Support",
+    data2$home_support >= 1/3 & data2$home_support < 2/3 ~ "Some Support",
+    data2$home_support >= 2/3 & data2$home_support <= 1.00 ~ "More Support",
+    TRUE ~ NA_character_
+  )
+  
+  data2$home_support_group <- factor(
+    data2$home_support_group,
+    levels = c("Less Support", "Some Support", "More Support")
+  )
+  
+  return(data2)
+}
+
+student_g4_2019_home <- create_home_support_2019(student_g4_2019)
+student_g4_2023_home <- create_home_support_2023(student_g4_2023)
+
+prepare_home_year_plot_data <- function(data, year, pv_vars, weight_var = "TOTWGT") {
+  
+  pv_vars <- intersect(pv_vars, names(data))
+  
+  if (length(pv_vars) == 0) {
+    stop("No plausible value variables were found.")
+  }
+  
+  if (!(weight_var %in% names(data))) {
+    stop("Weight variable was not found.")
+  }
+  
+  data2 <- data
+  
+  data2[pv_vars] <- lapply(data2[pv_vars], function(x) {
+    x <- haven::zap_labels(x)
+    suppressWarnings(as.numeric(x))
+  })
+  
+  data2$weight <- haven::zap_labels(data2[[weight_var]])
+  data2$weight <- suppressWarnings(as.numeric(data2$weight))
+  
+  data2$year <- year
+  
+  data2$math_score <- rowMeans(
+    data2[, pv_vars, drop = FALSE],
+    na.rm = TRUE
+  )
+  
+  data2$math_score[is.nan(data2$math_score)] <- NA_real_
+  
+  plot_data <- data2 %>%
+    filter(
+      !is.na(home_support_group),
+      !is.na(math_score),
+      !is.na(weight)
+    ) %>%
+    group_by(year, home_support_group) %>%
+    summarise(
+      weighted_n = sum(weight, na.rm = TRUE),
+      mean_math_score = weighted.mean(math_score, weight, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    group_by(year) %>%
+    mutate(
+      proportion = weighted_n / sum(weighted_n)
+    ) %>%
+    ungroup()
+  
+  return(plot_data)
+}
+
+plot_2019_home <- prepare_home_year_plot_data(
+  data = student_g4_2019_home,
+  year = "2019",
+  pv_vars = paste0("ASMMAT0", 1:5)
+)
+
+plot_2023_home <- prepare_home_year_plot_data(
+  data = student_g4_2023_home,
+  year = "2023",
+  pv_vars = paste0("ASMMAT0", 1:5)
+)
+
+home_year_plot_data <- bind_rows(plot_2019_home, plot_2023_home)
+
+home_year_plot_data
+
+```
+
+```{r}
+left_axis_max <- 0.90
+right_axis_max <- 700
+scale_factor <- right_axis_max / left_axis_max
+
+home_year_plot <- ggplot(
+  home_year_plot_data,
+  aes(x = home_support_group)
+) +
+  
+  geom_col(
+    aes(y = proportion, fill = year),
+    position = position_dodge(width = 0.75),
+    width = 0.65,
+    alpha = 0.7
+  ) +
+  
+  geom_line(
+    aes(
+      y = mean_math_score / scale_factor,
+      group = year,
+      color = year,
+      linetype = year
+    ),
+    position = position_dodge(width = 0.75),
+    linewidth = 1.3
+  ) +
+  
+  geom_point(
+    aes(
+      y = mean_math_score / scale_factor,
+      color = year,
+      shape = year
+    ),
+    position = position_dodge(width = 0.75),
+    size = 3.5
+  ) +
+  
+  scale_y_continuous(
+  name = "Proportion of Students",
+  labels = percent_format(accuracy = 1),
+  limits = c(0, left_axis_max),
+  breaks = seq(0, left_axis_max, by = 0.10),
+  expand = expansion(mult = c(0, 0.02)),
+  sec.axis = sec_axis(
+    ~ . * scale_factor,
+    breaks = seq(0, right_axis_max, by = 100),
+    name = "Mean Mathematics Score"
+  )
+) +
+  
+  scale_fill_manual(
+    values = c(
+      "2019" = "#E7968B",
+      "2023" = "#6EC5CC"
+    )
+  ) +
+  
+  scale_color_manual(
+    values = c(
+      "2019" = "#8B0000",
+      "2023" = "#005F73"
+    )
+  ) +
+  
+  scale_x_discrete(
+    labels = function(x) stringr::str_wrap(x, width = 16)
+  ) +
+  
+  labs(
+    x = "Home Support Group",
+    fill = "Year",
+    color = "Year",
+    linetype = "Year",
+    shape = "Year",
+    title = "Home Support and Mathematics Achievement",
+    subtitle = "TIMSS New Zealand Grade 4: 2019 and 2023"
+  ) +
+  
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "top",
+    axis.text.x = element_text(angle = 0, hjust = 0.5),
+    axis.title.y.left = element_text(margin = margin(r = 10)),
+    axis.title.y.right = element_text(margin = margin(l = 10))
+  )
+
+home_year_plot
+```
+
+```{r fig.width=16, fig.height=12, out.width="100%", fig.align="center"}
+combined_plot <- (attitude_plot + home_support_plot) /
+  (attitude_year_plot + home_year_plot)
+
+combined_plot <- combined_plot +
+  plot_annotation(
+    title = "Student Attitudes, Home Support, and Mathematics Achievement",
+    subtitle = "Top row: Grade 4 vs Grade 8 | Bottom row: TIMSS 2019 vs 2023 Grade 4",
+    tag_levels = "A",
+    theme = theme(
+      plot.title = element_text(size = 18, face = "bold"),
+      plot.subtitle = element_text(size = 12)
+    )
+  )
+
+combined_plot <- combined_plot &
+  theme(
+    axis.title.y.right = element_text(margin = margin(l = 12)),
+    axis.title.y.left = element_text(margin = margin(r = 10))
+  )
+
+combined_plot
+
+ggsave(
+  filename = "outputs/figures/figure_5_1_combined_plot.png",
+  plot = combined_plot,
+  width = 14,
+  height = 10,
+  dpi = 300
+)
+```
+
